@@ -1,758 +1,1127 @@
-import streamlit as st
-import psycopg2
-import pandas as pd
-import os
-from textwrap import dedent
-from dotenv import load_dotenv
+from contextlib import contextmanager
+from datetime import date, datetime
+from decimal import Decimal
+from uuid import UUID
 
-load_dotenv()
+import pandas as pd
+import psycopg2
+from psycopg2.extras import RealDictCursor
+import requests
+import streamlit as st
+
+
+# ==========================================================
+# 1. PAGE CONFIGURATION
+# ==========================================================
 
 st.set_page_config(
-    page_title="ProcureFlow — AI Quote Management",
-    page_icon="◈",
+    page_title="ProcureFlow | Supplier & Quote Management",
+    page_icon="📦",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="expanded",
 )
 
-# ----------------- فرض الثيم والتصميم بالكامل عبر CSS -----------------
+APPROVED_CATEGORIES = [
+    "Hardware",
+    "Electronics",
+    "Networking",
+    "Office Supplies",
+    "Furniture",
+]
+
+WEBHOOK_URL = (
+    "https://edge-skyrocket-subgroup.ngrok-free.dev/"
+    "webhook-test/new-purchase-request"
+)
+
+APPROVE_WEBHOOK_URL = (
+    "https://edge-skyrocket-subgroup.ngrok-free.dev/"
+    "webhook-test/approve-quote"
+)
+
+QUOTE_UPLOAD_WEBHOOK_URL = (
+    "https://edge-skyrocket-subgroup.ngrok-free.dev/"
+    "webhook-test/supplier-quote-upload"
+)
+
+
+# ==========================================================
+# 2. MODERN DASHBOARD DESIGN
+# ==========================================================
+
 st.markdown("""
 <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
-    :root, [data-theme="dark"], [data-theme="light"], body, .stApp {
-        --text-color: #223247 !important;
-        --background-color: #f4f7fa !important;
-        --secondary-background-color: #ffffff !important;
-        background-color: #f4f7fa !important;
-        color: #223247 !important;
-        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
-    }
+.stApp {
+    background: #f5f8fc;
+}
 
-    [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
-        background-color: #f4f7fa !important;
-        color: #223247 !important;
-    }
+.block-container {
+    padding-top: 1.5rem;
+    padding-bottom: 3rem;
+    max-width: 1500px;
+}
 
-    /* الشريط الجانبي */
-    [data-testid="stSidebar"] {
-        background-color: #17324d !important;
-        border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
-    }
-    [data-testid="stSidebar"] * {
-        color: #d1dce5 !important;
-    }
-    [data-testid="stSidebar"] .stRadio label {
-        padding: 9px 12px !important;
-        border-radius: 8px !important;
-        margin-bottom: 4px !important;
-        font-size: 13.5px !important;
-        font-weight: 500 !important;
-        cursor: pointer !important;
-        transition: 0.2s !important;
-    }
-    [data-testid="stSidebar"] .stRadio label:hover {
-        background-color: #2a4a67 !important;
-        color: #ffffff !important;
-    }
-    [data-testid="stSidebar"] .stButton button {
-        background-color: rgba(255, 255, 255, 0.1) !important;
-        border: 1px solid rgba(255, 255, 255, 0.2) !important;
-        color: #ffffff !important;
-        font-weight: 600 !important;
-        border-radius: 8px !important;
-        padding: 8px 14px !important;
-        width: 100% !important;
-    }
-    [data-testid="stSidebar"] .stButton button:hover {
-        background-color: rgba(255, 255, 255, 0.2) !important;
-    }
+/* SIDEBAR */
 
-    /* ترويسة الصفحة العلوية */
-    .top-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin: 0 0 24px 0;
-    }
-    .eyebrow {
-        color: #21877f;
-        font-weight: 700;
-        font-size: 11px;
-        text-transform: uppercase;
-        letter-spacing: 1.4px;
-    }
-    .page-title {
-        font-size: 26px;
-        font-weight: 800;
-        color: #17324d;
-        margin: 4px 0 0;
-        letter-spacing: -0.4px;
-    }
-    .user-badge {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        font-size: 13px;
-        font-weight: 600;
-        color: #475569;
-        background: #ffffff;
-        padding: 6px 14px 6px 8px;
-        border-radius: 30px;
-        border: 1px solid #e3e9ef;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.03);
-    }
-    .avatar {
-        display: grid;
-        place-items: center;
-        width: 32px;
-        height: 32px;
-        background: #d9efec;
-        color: #176c66;
-        border-radius: 50%;
-        font-weight: 800;
-        font-size: 12px;
-    }
+[data-testid="stSidebar"] {
+    background: linear-gradient(
+        180deg,
+        #102a43 0%,
+        #12384d 58%,
+        #164b59 100%
+    );
+}
 
-    /* كروت الإحصائيات */
-    .stat-card {
-        background: #ffffff;
-        border: 1px solid #e3e9ef;
-        border-radius: 13px;
-        padding: 18px 20px;
-        box-shadow: 0 2px 8px rgba(25, 58, 83, 0.04);
-        margin-bottom: 16px;
-    }
-    .stat-head {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        color: #728096;
-        font-size: 12px;
-        font-weight: 600;
-    }
-    .stat-icon {
-        width: 34px;
-        height: 34px;
-        border-radius: 10px;
-        display: grid;
-        place-items: center;
-        background: #eaf5f4;
-        color: #21877f;
-        font-size: 16px;
-    }
-    .stat-value {
-        font-size: 30px;
-        font-weight: 800;
-        color: #17324d;
-        margin: 10px 0 4px;
-        line-height: 1;
-    }
-    .stat-sub {
-        color: #8793a2;
-        font-size: 11px;
-    }
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h2,
+[data-testid="stSidebar"] label {
+    color: #e8f2f7 !important;
+}
 
-    /* اللوحات البيضاء */
-    .panel {
-        background: #ffffff;
-        border: 1px solid #e3e9ef;
-        border-radius: 13px;
-        padding: 22px;
-        box-shadow: 0 2px 8px rgba(25, 58, 83, 0.04);
-        margin-bottom: 20px;
-    }
-    .panel-head {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding-bottom: 14px;
-        border-bottom: 1px solid #e3e9ef;
-        margin-bottom: 16px;
-    }
-    .panel-head h2 {
-        font-size: 15px;
-        font-weight: 700;
-        color: #17324d;
-        margin: 0;
-    }
-    .panel-head .sub {
-        font-size: 11px;
-        color: #728096;
-        margin-top: 3px;
-    }
+[data-testid="stSidebar"] hr {
+    border-color: rgba(255,255,255,0.15);
+}
 
-    /* جداول HTML النظيفة */
-    .clean-table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 12.5px;
-    }
-    .clean-table th {
-        text-align: left;
-        color: #728096;
-        background: #fbfcfd;
-        font-size: 10.5px;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-        font-weight: 700;
-        padding: 12px 14px;
-        border-bottom: 1px solid #e3e9ef;
-    }
-    .clean-table td {
-        padding: 13px 14px;
-        border-bottom: 1px solid #edf1f5;
-        color: #425166;
-    }
-    .clean-table tr:hover td {
-        background: #f8fafc;
-    }
-    .clean-table td b {
-        color: #1f3349;
-    }
+[data-testid="stSidebar"] [role="radiogroup"] label {
+    padding: 10px 12px;
+    border-radius: 11px;
+    margin: 4px 0;
+}
 
-    /* البادجات الملونة */
-    .pill {
-        display: inline-block;
-        padding: 4px 9px;
-        border-radius: 20px;
-        font-size: 10.5px;
-        font-weight: 700;
-    }
-    .pill-pending { background: #fff3d8 !important; color: #9b6b13 !important; }
-    .pill-review { background: #e9efff !important; color: #4562a7 !important; }
-    .pill-done { background: #e2f5eb !important; color: #26794f !important; }
+[data-testid="stSidebar"] [role="radiogroup"] label:hover {
+    background: rgba(255,255,255,0.1);
+}
 
-    /* سطور خط سير العمل */
-    .wf-row {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 12px 0;
-        border-bottom: 1px solid #edf1f5;
-    }
-    .wf-round {
-        width: 36px;
-        height: 36px;
-        display: grid;
-        place-items: center;
-        border-radius: 10px;
-        background: #f0f5f8;
-        font-size: 15px;
-        color: #17324d;
-    }
-    .wf-info {
-        flex: 1;
-    }
-    .wf-info b {
-        font-size: 12.5px;
-        color: #293e54;
-        display: block;
-    }
-    .wf-info span {
-        font-size: 11px;
-        color: #728096;
-        display: block;
-        margin-top: 2px;
-    }
+[data-testid="stSidebar"] .stButton button {
+    background: rgba(255,255,255,0.1);
+    color: white;
+    border: 1px solid rgba(255,255,255,0.2);
+    border-radius: 10px;
+}
 
-    /* وسوم عروض الأسعار */
-    .quote-tag {
-        display: inline-block;
-        background: #f1f6f8;
-        color: #45606f;
-        padding: 6px 11px;
-        border-radius: 7px;
-        margin: 3px;
-        font-size: 11.5px;
-        font-weight: 600;
-        border: 1px solid #e3e9ef;
-    }
+/* HEADINGS */
 
-    /* حقول الإدخال */
-    .stTextInput input, .stNumberInput input, .stSelectbox div[data-baseweb="select"] {
-        background-color: #ffffff !important;
-        border: 1px solid #cbd5e1 !important;
-        color: #17324d !important;
-        border-radius: 8px !important;
-        font-weight: 500 !important;
-    }
-    label[data-testid="stWidgetLabel"] p {
-        color: #17324d !important;
-        font-weight: 600 !important;
-        font-size: 13px !important;
-    }
-    [data-testid="stExpander"] {
-        background-color: #ffffff !important;
-        border: 1px solid #e3e9ef !important;
-        border-radius: 12px !important;
-        margin-bottom: 16px !important;
-    }
+h1, h2, h3 {
+    color: #16344b;
+}
 
-    /* أزرار Streamlit */
-    div.stButton > button {
-        border-radius: 8px !important;
-        font-size: 12.5px !important;
-        font-weight: 650 !important;
-        padding: 9px 18px !important;
-        border: 1px solid #e3e9ef !important;
-        background-color: #ffffff !important;
-        color: #17324d !important;
-        white-space: nowrap !important;
-    }
-    div.stButton > button[kind="primary"] {
-        background-color: #21877f !important;
-        border-color: #21877f !important;
-        color: #ffffff !important;
-    }
-    div.stButton > button[kind="primary"]:hover {
-        background-color: #176c66 !important;
-    }
+/* METRIC CARDS */
+
+div[data-testid="stMetric"] {
+    background: white;
+    border: 1px solid #e4eaf2;
+    border-top: 3px solid #168b83;
+    padding: 20px;
+    border-radius: 17px;
+    box-shadow: 0 6px 18px rgba(15,40,65,0.05);
+    min-height: 120px;
+}
+
+div[data-testid="stMetric"] label {
+    color: #64748b !important;
+    font-weight: 650;
+}
+
+div[data-testid="stMetric"] [data-testid="stMetricValue"] {
+    color: #102a43;
+    font-weight: 800;
+}
+
+/* FORMS */
+
+[data-testid="stForm"] {
+    background: #fbfdff;
+    border: 1px solid #e7edf4;
+    border-radius: 15px;
+    padding: 1.2rem;
+}
+
+div[data-testid="stExpander"] {
+    background: white;
+    border: 1px solid #e4eaf2;
+    border-radius: 16px;
+    overflow: hidden;
+}
+
+div[data-testid="stTextInput"] input,
+div[data-testid="stNumberInput"] input,
+div[data-testid="stDateInput"] input,
+div[data-testid="stTextArea"] textarea {
+    border-radius: 10px;
+}
+
+/* BUTTONS */
+
+div.stButton > button,
+div.stFormSubmitButton > button {
+    border-radius: 11px;
+    font-weight: 700;
+    min-height: 2.7rem;
+}
+
+div.stFormSubmitButton > button[kind="primary"] {
+    background: linear-gradient(100deg, #174b65, #168b83);
+    border: none;
+    color: white;
+}
+
+/* TABLES */
+
+[data-testid="stDataFrame"] {
+    border: 1px solid #e4eaf2;
+    border-radius: 14px;
+    overflow: hidden;
+    background: white;
+}
+
+/* SECTION HEADINGS */
+
+.section-heading {
+    background: linear-gradient(90deg, #eef7f6, #f8fafc);
+    border-left: 4px solid #168b83;
+    padding: 12px 16px;
+    border-radius: 9px;
+    margin: 15px 0;
+    font-weight: 700;
+    color: #174b65;
+}
+
 </style>
 """, unsafe_allow_html=True)
 
-# ----------------- الاتصال بقاعدة البيانات -----------------
+
+# ==========================================================
+# 3. DATABASE CONNECTION
+# ==========================================================
+
 def get_db_connection():
     return psycopg2.connect(
         host="aws-0-eu-west-1.pooler.supabase.com",
         database="postgres",
         user="postgres.cpecpyfwmvrcdlaubrjy",
-        password="6nYu3p@U_tWVQzL",
-        port="6543"
+        password=os.getenv("DB_PASSWORD", "YOUR_DB_PASSWORD_HERE"),
+        port="6543",
+        sslmode="require"
     )
 
-def fetch_data(query, params=None):
-    try:
-        with get_db_connection() as conn:
-            return pd.read_sql(query, conn, params=params)
-    except Exception:
-        return pd.DataFrame()
 
-def execute_query(query, params=None):
+@contextmanager
+def db_conn(autocommit=False):
+    """Open a connection, roll back on failure and ALWAYS close it."""
+    conn = get_db_connection()
+    conn.autocommit = autocommit
     try:
-        with get_db_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(query, params)
-                conn.commit()
-        return True
+        yield conn
     except Exception:
-        return False
+        if not autocommit:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
 
-# ----------------- الشريط الجانبي -----------------
-if 'nav_page' not in st.session_state:
-    st.session_state.nav_page = "▦ Overview"
+
+TABLE_SOURCES = {
+    "requests": ("purchase_requests",),
+    "suppliers": ("suppliers",),
+    "quotes": ("view_quote_comparisons", "quotes"),
+    "approvals": ("approvals",),
+    "purchase_orders": ("purchase_orders",),
+}
+
+
+def load_data(names):
+    data = {name: [] for name in names}
+    errors = []
+
+    try:
+        with db_conn(autocommit=True) as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                for name in names:
+                    last_error = None
+                    for source in TABLE_SOURCES[name]:
+                        try:
+                            cur.execute(f"SELECT * FROM {source};")
+                            data[name] = [dict(r) for r in cur.fetchall()]
+                            last_error = None
+                            break
+                        except Exception as exc:
+                            last_error = f"{source}: {exc}"
+
+                    if last_error:
+                        errors.append(last_error)
+
+    except Exception:
+        return data, ["Unable to connect to database"], False
+
+    return data, errors, True
+
+
+def fetch_request_items(request_id):
+    try:
+        with db_conn(autocommit=True) as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT * FROM purchase_request_items "
+                    "WHERE request_id = %s;",
+                    (request_id,)
+                )
+                return [dict(r) for r in cur.fetchall()], None
+    except Exception as exc:
+        return [], str(exc)
+
+
+def fetch_active_invitations():
+    try:
+        with db_conn(autocommit=True) as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        inv.id AS invitation_id,
+                        inv.request_id,
+                        inv.supplier_id,
+                        inv.status,
+                        inv.deadline_date,
+                        pr.title AS request_title,
+                        s.name AS supplier_name
+                    FROM rfq_invitations inv
+                    JOIN purchase_requests pr ON pr.id = inv.request_id
+                    JOIN suppliers s ON s.id = inv.supplier_id
+                    WHERE inv.status = 'SENT'
+                    ORDER BY inv.sent_at DESC;
+                    """
+                )
+                return [dict(r) for r in cur.fetchall()], None
+    except Exception as exc:
+        return [], str(exc)
+
+
+def insert_row(table, payload):
+    columns = list(payload.keys())
+    values = list(payload.values())
+
+    query = (
+        f"INSERT INTO {table} ({', '.join(columns)}) "
+        f"VALUES ({', '.join(['%s'] * len(values))}) "
+        "RETURNING *;"
+    )
+
+    with db_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(query, values)
+            result = cur.fetchall()
+            conn.commit()
+            return result
+
+
+# ==========================================================
+# 4. PURCHASE REQUEST + ITEMS
+# ==========================================================
+
+def create_purchase_request(payload, items):
+    with db_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            # 1. إدراج الطلب الأساسي
+            columns = list(payload.keys())
+            values = list(payload.values())
+
+            query = (
+                f"INSERT INTO purchase_requests "
+                f"({', '.join(columns)}) "
+                f"VALUES ({', '.join(['%s'] * len(values))}) "
+                "RETURNING *;"
+            )
+
+            cur.execute(query, values)
+            request = dict(cur.fetchone())
+            request_id = request["id"]
+
+            # 2. إدراج جميع العناصر التابعة للطلب
+            item_rows = [
+                (
+                    request_id,
+                    item["item_name"],
+                    item["specifications"] or None,
+                    item["quantity"],
+                    item["unit"]
+                )
+                for item in items
+            ]
+
+            cur.executemany(
+                """
+                INSERT INTO purchase_request_items
+                (
+                    request_id,
+                    item_name,
+                    specifications,
+                    quantity,
+                    unit
+                )
+                VALUES (%s, %s, %s, %s, %s);
+                """,
+                item_rows
+            )
+
+            conn.commit()
+            return request
+
+
+# ==========================================================
+# 5. HELPER FUNCTIONS
+# ==========================================================
+
+def as_df(rows):
+    return pd.DataFrame(rows) if rows else pd.DataFrame()
+
+
+DATE_COLUMNS = ("created_at", "issued_at", "decided_at")
+
+
+def show_table(rows, columns=None, column_config=None):
+    df = as_df(rows)
+
+    if df.empty:
+        st.info("No records found yet.")
+        return
+
+    if columns:
+        existing = [c for c in columns if c in df.columns]
+        df = df[existing].copy()
+
+    for col in DATE_COLUMNS:
+        if col in df.columns:
+            df[col] = pd.to_datetime(
+                df[col],
+                errors="coerce",
+                utc=True
+            ).dt.strftime("%Y-%m-%d")
+
+    st.dataframe(
+        df,
+        use_container_width=True,
+        hide_index=True,
+        column_config=column_config
+    )
+
+
+def sort_recent(rows, key="created_at"):
+    return sorted(
+        rows,
+        key=lambda r: str(r.get(key) or ""),
+        reverse=True
+    )
+
+
+def name_lookup(rows, id_key, name_key):
+    return {
+        str(r[id_key]): r.get(name_key)
+        for r in rows
+        if r.get(id_key) is not None
+    }
+
+
+def json_safe(data):
+    if isinstance(data, dict):
+        return {k: json_safe(v) for k, v in data.items()}
+    if isinstance(data, list):
+        return [json_safe(v) for v in data]
+    if isinstance(data, (date, datetime, Decimal, UUID)):
+        return str(data)
+    return data
+
+
+# ==========================================================
+# 6. SIDEBAR
+# ==========================================================
 
 with st.sidebar:
-    st.markdown("""
-        <div style="font-size: 20px; font-weight: 800; padding: 12px 6px 24px; color:#ffffff;">
-            ◈ Procure<span style="color: #68d3c5;">Flow</span>
-        </div>
-    """, unsafe_allow_html=True)
-
-    nav_options = [
-        "▦ Overview",
-        "▤ Purchase Requests",
-        "♙ Suppliers",
-        "⇄ Quote Comparison",
-        "✓ Approvals"
-    ]
-    
-    st.session_state.nav_page = st.radio(
-        "Navigation",
-        nav_options,
-        index=nav_options.index(st.session_state.nav_page) if st.session_state.nav_page in nav_options else 0,
-        label_visibility="collapsed"
+    st.markdown(
+        '<div style="padding:8px 4px 22px 4px;">'
+        '<div style="font-size:1.5rem;font-weight:800;color:white;">'
+        '📦 ProcureFlow</div>'
+        '<div style="font-size:0.75rem;color:#a9c3d0;margin-top:6px;'
+        'letter-spacing:1px;">SUPPLIER & QUOTE MANAGEMENT</div>'
+        '</div>',
+        unsafe_allow_html=True
     )
 
-    st.markdown("<div style='height: 40px;'></div>", unsafe_allow_html=True)
-    if st.button("↻ Refresh Database Cache"):
-        st.cache_resource.clear()
+    page = st.radio(
+        "Workspace menu",
+        [
+            "Overview",
+            "Purchase Requests",
+            "Suppliers",
+            "Quotations",
+            "Approvals",
+            "Purchase Orders"
+        ]
+    )
+
+    st.divider()
+    status_slot = st.empty()
+
+    if st.button("↻ Refresh"):
         st.rerun()
 
-current_page = st.session_state.nav_page
-clean_title = current_page.split(" ", 1)[1] if " " in current_page else current_page
 
-# ترويسة الصفحة العلوية
-st.markdown(f"""
-<div class="top-header">
-    <div>
-        <div class="eyebrow">Procurement Workspace</div>
-        <div class="page-title">{clean_title}</div>
-    </div>
-    <div class="user-badge">
-        <span>Procurement Manager</span>
-        <div class="avatar">PM</div>
-    </div>
-</div>
-""", unsafe_allow_html=True)
+# ==========================================================
+# 7. LOAD DATA
+# ==========================================================
 
-# ----------------- 1. صفحة OVERVIEW -----------------
-if current_page == "▦ Overview":
-    df_pr = fetch_data("SELECT * FROM purchase_requests ORDER BY created_at DESC;")
-    df_quotes = fetch_data("SELECT * FROM quotes;")
-    df_suppliers = fetch_data("SELECT * FROM suppliers;")
-    df_pos = fetch_data("SELECT * FROM purchase_orders;")
+PAGE_DATA = {
+    "Overview": ["requests", "quotes", "purchase_orders"],
+    "Purchase Requests": ["requests"],
+    "Suppliers": ["suppliers"],
+    "Quotations": ["quotes"],
+    "Approvals": ["approvals", "requests", "quotes", "suppliers"],
+    "Purchase Orders": ["purchase_orders", "suppliers"],
+}
 
-    b1, b2, _ = st.columns([2.2, 1.6, 5])
-    with b1:
-        new_pr = st.button("＋ New Purchase Request", type="primary", use_container_width=True)
-    with b2:
-        if st.button("↻ Refresh Data", use_container_width=True):
-            st.rerun()
+data, load_errors, connected = load_data(PAGE_DATA[page])
 
-    if new_pr:
-        with st.expander("📝 Add New Purchase Request", expanded=True):
-            with st.form("new_pr_form"):
-                title = st.text_input("Request Title", placeholder="e.g. 5 High-Spec Workstations")
-                c1, c2 = st.columns(2)
-                with c1:
-                    dept = st.selectbox("Department", ["IT", "Operations", "Finance", "HR", "Marketing"])
-                with c2:
-                    cat = st.selectbox("Category", ["Hardware", "Software", "Office Supplies", "Services"])
-                budget = st.number_input("Estimated Budget (EGP)", value=45000.0, step=1000.0)
-                by_user = st.text_input("Requested By", value="Procurement Lead")
-                
-                if st.form_submit_button("Submit Request", type="primary"):
-                    if title.strip():
-                        q = "INSERT INTO purchase_requests (title, department, category, estimated_budget, requested_by, status) VALUES (%s, %s, %s, %s, %s, 'OPEN');"
-                        execute_query(q, (title, dept, cat, budget, by_user))
-                        st.toast("✅ Request added successfully!", icon="🎉")
-                        st.rerun()
+requests_data = sort_recent(data.get("requests", []))
+suppliers = data.get("suppliers", [])
+quotes = data.get("quotes", [])
+approvals = data.get("approvals", [])
+purchase_orders = data.get("purchase_orders", [])
 
-    # كروت الإحصائيات
+if connected:
+    status_slot.success("Database connected")
+else:
+    status_slot.error("Connection failed. Check credentials.")
+
+if load_errors:
+    with st.expander("Database messages"):
+        for error in load_errors:
+            st.error(error)
+
+
+# ==========================================================
+# 8. OVERVIEW PAGE
+# ==========================================================
+
+if page == "Overview":
+    st.subheader("Dashboard Overview")
+    st.caption("Monitor procurement activity and decisions.")
+
+    total_requests = len(requests_data)
+    pending = sum(
+        1 for r in requests_data
+        if str(r.get("status", "")).upper() in ["PENDING", "RFQ_SENT", "COMPARING"]
+    )
+    needs_review = sum(1 for q in quotes if q.get("needs_review") is True)
+
     c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        st.markdown(f"""
-        <div class="stat-card">
-            <div class="stat-head"><span>Open Requests</span><span class="stat-icon">▤</span></div>
-            <div class="stat-value">{len(df_pr)}</div>
-            <div class="stat-sub">Requests awaiting quotes</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with c2:
-        st.markdown(f"""
-        <div class="stat-card">
-            <div class="stat-head"><span>Quotes Received</span><span class="stat-icon">⇄</span></div>
-            <div class="stat-value">{len(df_quotes)}</div>
-            <div class="stat-sub">Across active requests</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with c3:
-        st.markdown(f"""
-        <div class="stat-card">
-            <div class="stat-head"><span>Pending Approvals</span><span class="stat-icon">◷</span></div>
-            <div class="stat-value">{len(df_pos)}</div>
-            <div class="stat-sub">Need manager review</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with c4:
-        st.markdown(f"""
-        <div class="stat-card">
-            <div class="stat-head"><span>Active Suppliers</span><span class="stat-icon">♙</span></div>
-            <div class="stat-value">{len(df_suppliers)}</div>
-            <div class="stat-sub">Registered vendors</div>
-        </div>
-        """, unsafe_allow_html=True)
+    c1.metric("Purchase Requests", total_requests)
+    c2.metric("Needs Action", pending)
+    c3.metric("Quotes to Review", needs_review)
+    c4.metric("Purchase Orders Issued", len(purchase_orders))
 
-    # القسم الأوسط
-    col_left, col_right = st.columns([1.6, 1])
+    st.divider()
 
-    with col_left:
-        rows_html = ""
-        if not df_pr.empty:
-            for _, r in df_pr.head(5).iterrows():
-                budget_val = f"{float(r.get('estimated_budget', 0)):,.0f} EGP" if pd.notnull(r.get('estimated_budget')) else "-"
-                status_raw = str(r.get('status', 'OPEN')).upper()
-                pill_cls = "pill-done" if "APP" in status_raw else ("pill-pending" if "OPEN" in status_raw else "pill-review")
-                rows_html += f"<tr><td><b>{r.get('title', 'N/A')}</b></td><td>{r.get('department', '-')}</td><td>{r.get('category', '-')}</td><td>{budget_val}</td><td><span class='pill {pill_cls}'>{status_raw}</span></td></tr>"
-        else:
-            rows_html = "<tr><td colspan='5' style='text-align:center;color:#728096;padding:24px;'>No purchase requests found.</td></tr>"
+    st.markdown("### Purchase Request Pipeline")
+    statuses = ["PENDING", "RFQ_SENT", "COMPARING", "APPROVED", "REJECTED", "COMPLETED"]
+    status_counts = {
+        status: sum(1 for r in requests_data if str(r.get("status", "")).upper() == status)
+        for status in statuses
+    }
 
-        table_html = dedent(f"""
-        <div class="panel">
-        <div class="panel-head">
-        <div>
-        <h2>Recent Purchase Requests</h2>
-        <div class="sub">Track requests from creation to approval</div>
-        </div>
-        <span class="pill pill-done">Live Supabase</span>
-        </div>
-        <table class="clean-table">
-        <thead>
-        <tr>
-        <th>Title / Item</th>
-        <th>Department</th>
-        <th>Category</th>
-        <th>Budget</th>
-        <th>Status</th>
-        </tr>
-        </thead>
-        <tbody>
-        {rows_html}
-        </tbody>
-        </table>
-        </div>
-        """).strip()
-        st.markdown(table_html, unsafe_allow_html=True)
+    status_df = pd.DataFrame({
+        "Status": statuses,
+        "Requests": [status_counts[s] for s in statuses]
+    })
 
-    with col_right:
-        wf_html = dedent("""
-        <div class="panel">
-        <div class="panel-head">
-        <div>
-        <h2>Workflow Activity</h2>
-        <div class="sub">Automated pipeline</div>
-        </div>
-        <span class="pill pill-done">● Live</span>
-        </div>
-        <div class="wf-row">
-        <div class="wf-round">✉</div>
-        <div class="wf-info">
-        <b>RFQ Emails Dispatched</b>
-        <span>Suppliers automatically notified</span>
-        </div>
-        <span class="pill pill-done">Sent</span>
-        </div>
-        <div class="wf-row">
-        <div class="wf-round">⇩</div>
-        <div class="wf-info">
-        <b>Quotes Ingestion</b>
-        <span>Parsed via Gemini AI Engine</span>
-        </div>
-        <span class="pill pill-done">Ready</span>
-        </div>
-        <div class="wf-row">
-        <div class="wf-round">✦</div>
-        <div class="wf-info">
-        <b>AI Comparison & Scoring</b>
-        <span>Best commercial terms ranked</span>
-        </div>
-        <span class="pill pill-review">Review</span>
-        </div>
-        <div class="wf-row" style="border-bottom:none;">
-        <div class="wf-round">✓</div>
-        <div class="wf-info">
-        <b>PO Generation</b>
-        <span>Awaiting managerial approval</span>
-        </div>
-        <span class="pill pill-pending">Pending</span>
-        </div>
-        </div>
-        """).strip()
-        st.markdown(wf_html, unsafe_allow_html=True)
+    try:
+        st.bar_chart(status_df, x="Status", y="Requests", sort=False, height=260)
+    except TypeError:
+        st.bar_chart(status_df.set_index("Status"), height=260)
 
-    # القسم السفلي
-    b_left, b_right = st.columns([1.3, 1])
-    with b_left:
-        st.markdown("""
-        <div class="panel">
-            <div class="panel-head">
-                <h2>Quote Comparison Highlights</h2>
-            </div>
-            <p style="font-size:12px; color:#728096; line-height:1.6; margin-top:0;">
-                The system automatically normalizes pricing, tax components, and warranty terms before presenting recommendations.
-            </p>
-            <div style="margin: 8px 0 12px 0;">
-                <span class="quote-tag">TechMart Egypt · EGP 56,000</span>
-                <span class="quote-tag">Delta Hardware · EGP 58,500</span>
-                <span class="quote-tag">Global Supplies · EGP 62,000</span>
-            </div>
-            <p style="font-size:12.5px; margin:0;">
-                <b style="color:#26794f;">AI Recommendation:</b> TechMart Egypt — Lowest price per unit with confirmed 30-day warranty.
-            </p>
-        </div>
-        """, unsafe_allow_html=True)
+    st.divider()
 
-    with b_right:
-        st.markdown("""
-        <div class="panel">
-            <div class="panel-head">
-                <h2>Next Actions</h2>
-            </div>
-            <div class="wf-row">
-                <div class="wf-round">◷</div>
-                <div class="wf-info">
-                    <b>Review Pending Purchase Orders</b>
-                    <span>1 PO ready for decision</span>
-                </div>
-            </div>
-            <div class="wf-row" style="border-bottom:none;">
-                <div class="wf-round">⚠</div>
-                <div class="wf-info">
-                    <b>Supplier Reminder</b>
-                    <span>Follow-up scheduled via n8n</span>
-                </div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
+    st.markdown("### Recent Purchase Requests")
+    show_table(
+        requests_data[:8],
+        [
+            "title",
+            "department",
+            "requested_by",
+            "category",
+            "estimated_budget",
+            "currency",
+            "status",
+            "created_at"
+        ]
+    )
 
-# ----------------- 2. صفحة PURCHASE REQUESTS -----------------
-elif current_page == "▤ Purchase Requests":
-    df_pr = fetch_data("SELECT * FROM purchase_requests ORDER BY created_at DESC;")
-    rows = ""
-    if not df_pr.empty:
-        for _, r in df_pr.iterrows():
-            b_val = f"{float(r.get('estimated_budget', 0)):,.0f} EGP" if pd.notnull(r.get('estimated_budget')) else "-"
-            s_raw = str(r.get('status', 'OPEN')).upper()
-            p_cls = "pill-done" if "APP" in s_raw else ("pill-pending" if "OPEN" in s_raw else "pill-review")
-            rows += f"<tr><td><b>{r.get('title', 'N/A')}</b></td><td>{r.get('department', '-')}</td><td>{r.get('category', '-')}</td><td>{b_val}</td><td>{r.get('requested_by', '-')}</td><td><span class='pill {p_cls}'>{s_raw}</span></td></tr>"
-    else:
-        rows = "<tr><td colspan='6' style='text-align:center;color:#728096;padding:24px;'>No records found.</td></tr>"
 
-    page_html = dedent(f"""
-    <div class="panel">
-    <div class="panel-head">
-    <h2>All Purchase Requests</h2>
-    <span class="pill pill-done">Active Database</span>
-    </div>
-    <table class="clean-table">
-    <thead>
-    <tr>
-    <th>Title</th>
-    <th>Department</th>
-    <th>Category</th>
-    <th>Budget</th>
-    <th>Requested By</th>
-    <th>Status</th>
-    </tr>
-    </thead>
-    <tbody>
-    {rows}
-    </tbody>
-    </table>
-    </div>
-    """).strip()
-    st.markdown(page_html, unsafe_allow_html=True)
+# ==========================================================
+# 9. PURCHASE REQUESTS PAGE
+# ==========================================================
 
-# ----------------- 3. صفحة SUPPLIERS -----------------
-elif current_page == "♙ Suppliers":
-    with st.expander("＋ Register New Supplier"):
-        with st.form("add_supplier_form"):
-            name = st.text_input("Supplier / Company Name")
-            email = st.text_input("Contact Email")
-            cat = st.text_input("Category (e.g. IT, Office Supplies)")
-            if st.form_submit_button("Save Supplier", type="primary"):
-                if name and email:
-                    execute_query("INSERT INTO suppliers (name, email, category) VALUES (%s, %s, %s);", (name, email, cat))
-                    st.toast("✅ Supplier registered successfully!")
+elif page == "Purchase Requests":
+    st.subheader("Purchase Requests")
+    st.caption("Create purchase requests and manage requested items.")
+
+    with st.expander("＋ Create New Purchase Request", expanded=False):
+        if "num_items" not in st.session_state:
+            st.session_state.num_items = 1
+
+        cols_count = st.columns([2, 1, 1])
+        with cols_count[0]:
+            st.write(f"**Current Items Count:** {st.session_state.num_items}")
+        with cols_count[1]:
+            if st.button("➕ Add Item", use_container_width=True):
+                st.session_state.num_items += 1
+                st.rerun()
+        with cols_count[2]:
+            if st.button("➖ Remove Item", use_container_width=True):
+                if st.session_state.num_items > 1:
+                    st.session_state.num_items -= 1
                     st.rerun()
 
-    df_suppliers = fetch_data("SELECT * FROM suppliers ORDER BY id ASC;")
-    s_rows = ""
-    if not df_suppliers.empty:
-        for _, s in df_suppliers.iterrows():
-            s_rows += f"<tr><td>{s.get('id', '-')}</td><td><b>{s.get('name', 'N/A')}</b></td><td>{s.get('email', '-')}</td><td>{s.get('category', '-')}</td></tr>"
-    else:
-        s_rows = "<tr><td colspan='4' style='text-align:center;color:#728096;padding:24px;'>No suppliers found.</td></tr>"
-
-    supp_html = dedent(f"""
-    <div class="panel">
-    <div class="panel-head">
-    <h2>Approved Supplier Directory</h2>
-    <span class="pill pill-done">Registered</span>
-    </div>
-    <table class="clean-table">
-    <thead>
-    <tr>
-    <th>ID</th>
-    <th>Supplier Name</th>
-    <th>Email</th>
-    <th>Category</th>
-    </tr>
-    </thead>
-    <tbody>
-    {s_rows}
-    </tbody>
-    </table>
-    </div>
-    """).strip()
-    st.markdown(supp_html, unsafe_allow_html=True)
-
-# ----------------- 4. صفحة QUOTE COMPARISON -----------------
-elif current_page == "⇄ Quote Comparison":
-    st.markdown('<div class="panel"><div class="panel-head"><h2>AI Quote Comparison & Matrix</h2><span class="pill pill-review">Automated Evaluation</span></div>', unsafe_allow_html=True)
-    df_pr = fetch_data("SELECT id, title FROM purchase_requests;")
-    if not df_pr.empty:
-        pr_map = dict(zip(df_pr['title'], df_pr['id']))
-        sel_pr = st.selectbox("Select Purchase Request:", list(pr_map.keys()))
-        pr_id = pr_map[sel_pr]
-        
-        df_quotes = fetch_data("""
-            SELECT q.id, s.name as supplier, q.total_amount, q.delivery_days, q.payment_terms, q.status
-            FROM quotes q JOIN suppliers s ON q.supplier_id = s.id
-            WHERE q.pr_id = %s;
-        """, (pr_id,))
-        
-        if not df_quotes.empty:
-            q_rows = ""
-            for _, q in df_quotes.iterrows():
-                amt = f"{float(q.get('total_amount', 0)):,.2f} EGP"
-                q_rows += f"<tr><td><b>{q.get('supplier', 'N/A')}</b></td><td>{amt}</td><td>{q.get('delivery_days', '-')} days</td><td>{q.get('payment_terms', '-')}</td><td><span class='pill pill-review'>{q.get('status', 'PENDING')}</span></td></tr>"
-
-            quotes_table = dedent(f"""
-            <table class="clean-table">
-            <thead>
-            <tr>
-            <th>Supplier</th>
-            <th>Total Amount</th>
-            <th>Delivery (Days)</th>
-            <th>Payment Terms</th>
-            <th>Status</th>
-            </tr>
-            </thead>
-            <tbody>
-            {q_rows}
-            </tbody>
-            </table>
-            """).strip()
-            st.markdown(quotes_table, unsafe_allow_html=True)
-            
-            best = df_quotes.loc[df_quotes['total_amount'].idxmin()]
-            st.markdown(f"""
-            <div style="background:#e2f5eb; border:1px solid #bfe5d3; padding:14px; border-radius:9px; margin-top:16px; color:#22694c; font-size:13px;">
-                💡 <b>AI Recommendation:</b> Award contract to <b>{best['supplier']}</b> at <b>{best['total_amount']:,.2f} EGP</b> (Lowest evaluated compliant offer).
+        with st.form("create_request_form", clear_on_submit=False):
+            st.markdown("""
+            <div class="section-heading">
+                Request Information
             </div>
             """, unsafe_allow_html=True)
-        else:
-            st.info("No quotes linked to this request yet.")
-    st.markdown('</div>', unsafe_allow_html=True)
 
-# ----------------- 5. صفحة APPROVALS -----------------
-elif current_page == "✓ Approvals":
-    st.markdown("""
-    <div class="panel">
-        <div class="panel-head">
-            <h2>Purchase Order Approvals Queue</h2>
-            <span class="pill pill-pending">Action Required</span>
-        </div>
-    """, unsafe_allow_html=True)
-    
-    df_pos = fetch_data("""
-        SELECT po.id, po.po_number, pr.title as request_title, s.name as supplier, po.total_amount, po.status
-        FROM purchase_orders po
-        LEFT JOIN purchase_requests pr ON po.pr_id = pr.id
-        LEFT JOIN suppliers s ON po.supplier_id = s.id;
-    """)
-    if not df_pos.empty:
-        for _, row in df_pos.iterrows():
-            c1, c2, c3, c4 = st.columns([2.5, 1.2, 1, 1])
-            with c1:
-                st.write(f"**PO:** `{row['po_number']}` — {row['request_title']}")
-                st.caption(f"Supplier: {row['supplier']} | Total: {row['total_amount']:,.2f} EGP")
-            with c2:
-                status = str(row['status']).upper()
-                pill_cls = "pill-done" if "APP" in status else "pill-pending"
-                st.markdown(f'<span class="pill {pill_cls}">{status}</span>', unsafe_allow_html=True)
-            with c3:
-                if st.button("Approve ✅", key=f"app_{row['id']}"):
-                    execute_query("UPDATE purchase_orders SET status = 'APPROVED' WHERE id = %s;", (row['id'],))
-                    st.toast("✅ Purchase Order Approved!")
+            title = st.text_input("Request title *", placeholder="e.g. IT Equipment Purchase")
+
+            col1, col2 = st.columns(2)
+            department = col1.text_input("Department *", placeholder="e.g. IT Department")
+            requested_by = col2.text_input("Requested by *", placeholder="Your name")
+
+            col3, col4 = st.columns(2)
+            category = col3.selectbox("Category *", APPROVED_CATEGORIES)
+            budget = col4.number_input("Estimated Budget", min_value=0.0, step=100.0)
+
+            col5, col6 = st.columns(2)
+            currency = col5.selectbox("Currency", ["USD", "EGP", "EUR", "GBP"])
+            delivery_date = col6.date_input("Target Delivery Date", value=date.today())
+
+            st.markdown("""
+            <div class="section-heading">
+                Requested Items
+            </div>
+            """, unsafe_allow_html=True)
+
+            items = []
+            for item_index in range(st.session_state.num_items):
+                st.markdown(f"##### Item {item_index + 1}")
+
+                item_col1, item_col2 = st.columns([3, 1])
+                item_name = item_col1.text_input(
+                    "Item Name *",
+                    placeholder="e.g. Laptop",
+                    key=f"item_name_{item_index}"
+                )
+                item_quantity = item_col2.number_input(
+                    "Quantity *",
+                    min_value=1,
+                    value=1,
+                    step=1,
+                    key=f"item_quantity_{item_index}"
+                )
+
+                unit_col, specs_col = st.columns([1, 2])
+                item_unit = unit_col.selectbox(
+                    "Unit",
+                    ["pcs", "box", "kg", "liter", "meter", "set"],
+                    key=f"item_unit_{item_index}"
+                )
+                item_specs = specs_col.text_input(
+                    "Specifications",
+                    placeholder="e.g. 16GB RAM, 512GB SSD",
+                    key=f"item_specs_{item_index}"
+                )
+
+                items.append({
+                    "item_name": item_name.strip(),
+                    "quantity": int(item_quantity),
+                    "unit": item_unit,
+                    "specifications": item_specs.strip()
+                })
+
+                if item_index < st.session_state.num_items - 1:
+                    st.divider()
+
+            st.markdown("""
+            <div class="section-heading">
+                Additional Information
+            </div>
+            """, unsafe_allow_html=True)
+
+            notes = st.text_area("Additional Notes", placeholder="Any extra requirements...")
+
+            submitted = st.form_submit_button(
+                "Save Purchase Request",
+                type="primary",
+                use_container_width=True
+            )
+
+        if submitted:
+            if not all([title.strip(), department.strip(), requested_by.strip()]):
+                st.error("Please fill in all required fields.")
+            elif any(not item["item_name"] for item in items):
+                st.error("Please enter a name for every item.")
+            else:
+                try:
+                    payload = {
+                        "title": title.strip(),
+                        "department": department.strip(),
+                        "requested_by": requested_by.strip(),
+                        "category": category,
+                        "estimated_budget": budget,
+                        "currency": currency,
+                        "target_delivery_date": delivery_date.strftime("%Y-%m-%d"),
+                        "status": "PENDING"
+                    }
+
+                    if notes.strip():
+                        payload["notes"] = notes.strip()
+
+                    created_request = create_purchase_request(payload, items)
+                    st.success("Purchase request and items saved successfully!")
+
+                    st.session_state.num_items = 1
+
+                    new_item = dict(created_request)
+                    new_item["items"] = items
+                    new_item = json_safe(new_item)
+
+                    try:
+                        resp = requests.post(
+                            WEBHOOK_URL,
+                            json=new_item,
+                            timeout=25
+                        )
+                        if resp.status_code in [200, 201]:
+                            st.toast("Workflow triggered successfully", icon="✅")
+                        elif resp.status_code == 409:
+                            st.warning("⚠️ Duplicate Request: هذا الطلب مسجل وموجود بالفعل.")
+                        else:
+                            st.warning(f"Request saved, but workflow returned HTTP {resp.status_code}.")
+                    except Exception as webhook_error:
+                        st.warning(f"Request saved, but notification failed: {webhook_error}")
+
                     st.rerun()
-            with c4:
-                if st.button("Reject ❌", key=f"rej_{row['id']}"):
-                    execute_query("UPDATE purchase_orders SET status = 'REJECTED' WHERE id = %s;", (row['id'],))
-                    st.toast("❌ Purchase Order Rejected!")
-                    st.rerun()
-            st.markdown("<hr style='border:none;border-bottom:1px solid #edf1f5;margin:10px 0;'>", unsafe_allow_html=True)
+
+                except Exception as exc:
+                    st.error(f"Could not save request: {exc}")
+
+    st.markdown("### All Purchase Requests")
+    show_table(
+        requests_data,
+        [
+            "title",
+            "department",
+            "requested_by",
+            "category",
+            "target_delivery_date",
+            "estimated_budget",
+            "currency",
+            "status",
+            "created_at"
+        ]
+    )
+
+    st.markdown("### Request Items")
+    if requests_data:
+        request_options = {}
+        for r in requests_data:
+            created = str(r.get("created_at") or "")[:10]
+            label = f"{r.get('title', 'Untitled')} — {created}"
+            if label in request_options:
+                label = f"{label} ({str(r['id'])[:6]})"
+            request_options[label] = str(r["id"])
+
+        selected_label = st.selectbox(
+            "Select a Purchase Request",
+            list(request_options.keys())
+        )
+
+        items_rows, items_error = fetch_request_items(
+            request_options[selected_label]
+        )
+
+        if items_error:
+            st.error(items_error)
+        else:
+            show_table(
+                items_rows,
+                [
+                    "item_name",
+                    "quantity",
+                    "unit",
+                    "specifications"
+                ]
+            )
     else:
-        st.info("No POs pending approval.")
-    st.markdown('</div>', unsafe_allow_html=True)
+        st.info("No purchase requests available.")
+
+
+# ==========================================================
+# 10. SUPPLIERS PAGE
+# ==========================================================
+
+elif page == "Suppliers":
+    st.subheader("Suppliers")
+    st.caption("Manage supplier information and categories.")
+
+    with st.expander("＋ Add New Supplier"):
+        with st.form("create_supplier_form", clear_on_submit=True):
+            name = st.text_input("Supplier Name *")
+            email = st.text_input("Email *")
+
+            col1, col2 = st.columns(2)
+            category = col1.selectbox("Category *", APPROVED_CATEGORIES)
+            phone = col2.text_input("Phone")
+
+            submitted = st.form_submit_button(
+                "Save Supplier",
+                type="primary",
+                use_container_width=True
+            )
+
+        if submitted:
+            if not all([name.strip(), email.strip(), category.strip()]):
+                st.error("Please fill in required fields.")
+            else:
+                try:
+                    insert_row(
+                        "suppliers",
+                        {
+                            "name": name.strip(),
+                            "email": email.strip(),
+                            "category": category.strip(),
+                            "phone": phone.strip() or None
+                        }
+                    )
+                    st.success("Supplier saved successfully!")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not save supplier: {exc}")
+
+    st.markdown("### Supplier Directory")
+    show_table(
+        suppliers,
+        [
+            "name",
+            "email",
+            "phone",
+            "category",
+            "rating",
+            "is_active",
+            "created_at"
+        ]
+    )
+
+
+# ==========================================================
+# 11. QUOTATIONS PAGE
+# ==========================================================
+
+elif page == "Quotations":
+    st.subheader("Supplier Quotations")
+    st.caption("Upload supplier quotation PDFs or compare submitted offers.")
+
+    with st.expander("📤 Upload Supplier Quotation (PDF)", expanded=True):
+        active_invitations, inv_error = fetch_active_invitations()
+
+        if inv_error:
+            st.error(f"Could not load active invitations: {inv_error}")
+        elif not active_invitations:
+            st.info("No active RFQ invitations (status: SENT) available for quotation upload.")
+        else:
+            inv_map = {}
+            for inv in active_invitations:
+                deadline_txt = f" | Deadline: {inv['deadline_date']}" if inv.get("deadline_date") else ""
+                label = (
+                    f"{inv['supplier_name']} — {inv['request_title']} "
+                    f"(Inv: {str(inv['invitation_id'])[:8]}{deadline_txt})"
+                )
+                inv_map[label] = inv
+
+            with st.form("upload_quote_pdf_form", clear_on_submit=True):
+                selected_inv_label = st.selectbox(
+                    "Select Active RFQ Invitation (Supplier & Request) *",
+                    list(inv_map.keys())
+                )
+                uploaded_pdf = st.file_uploader(
+                    "Upload Quotation PDF *",
+                    type=["pdf"],
+                    help="Only valid text-based PDF files are accepted."
+                )
+
+                upload_submitted = st.form_submit_button(
+                    "📤 Submit Quotation PDF",
+                    type="primary",
+                    use_container_width=True
+                )
+
+            if upload_submitted:
+                if uploaded_pdf is None:
+                    st.error("Please select a PDF file before submitting.")
+                else:
+                    selected_inv = inv_map[selected_inv_label]
+                    form_data = {
+                        "invitation_id": str(selected_inv["invitation_id"]),
+                        "request_id": str(selected_inv["request_id"]),
+                        "supplier_id": str(selected_inv["supplier_id"]),
+                        "original_filename": uploaded_pdf.name,
+                    }
+                    files_payload = {
+                        "file": (
+                            uploaded_pdf.name,
+                            uploaded_pdf.getvalue(),
+                            "application/pdf",
+                        )
+                    }
+
+                    try:
+                        with st.spinner("Uploading PDF and running AI extraction..."):
+                            resp = requests.post(
+                                QUOTE_UPLOAD_WEBHOOK_URL,
+                                data=form_data,
+                                files=files_payload,
+                                timeout=60,
+                            )
+
+                        if resp.status_code in (200, 201):
+                            st.success(f"Quotation **{uploaded_pdf.name}** uploaded and sent for processing!")
+                            st.rerun()
+                        else:
+                            try:
+                                err_msg = resp.json().get("message", resp.text)
+                            except Exception:
+                                err_msg = resp.text
+                            st.error(f"Workflow Error (HTTP {resp.status_code}): {err_msg}")
+                    except Exception as exc:
+                        st.error(f"Failed to connect to n8n Webhook: {exc}")
+
+    st.divider()
+
+    if quotes:
+        show_table(
+            quotes,
+            [
+                "request_title",
+                "supplier_name",
+                "quotation_reference",
+                "calculated_net_total",
+                "currency",
+                "delivery_time",
+                "warranty_period",
+                "payment_terms",
+                "needs_review",
+                "quote_status"
+            ]
+        )
+
+        with st.expander("Price breakdown"):
+            show_table(
+                quotes,
+                [
+                    "request_title",
+                    "supplier_name",
+                    "total_price",
+                    "discount",
+                    "shipping_cost",
+                    "vat_amount",
+                    "calculated_net_total",
+                    "currency"
+                ]
+            )
+    else:
+        st.info("No quotations found yet.")
+
+
+# ==========================================================
+# 13. APPROVALS PAGE
+# ==========================================================
+
+elif page == "Approvals":
+    st.subheader("Approvals")
+    st.caption("Review quotes in comparison and issue approval or rejection decisions.")
+
+    comparing_requests = [
+        r for r in requests_data
+        if str(r.get("status", "")).upper() == "COMPARING"
+    ]
+
+    with st.expander("⚖️ Make Approval Decision (Requests in COMPARING)", expanded=True):
+        if not comparing_requests:
+            st.info("No purchase requests are currently awaiting approval (status: COMPARING).")
+        else:
+            req_map = {
+                f"{r.get('title', 'Untitled')} ({r.get('department', 'N/A')}) — {str(r['id'])[:8]}": r
+                for r in comparing_requests
+            }
+            selected_req_label = st.selectbox(
+                "Select Purchase Request *",
+                list(req_map.keys())
+            )
+            selected_req = req_map[selected_req_label]
+            selected_req_id = str(selected_req["id"])
+
+            req_quotes = [
+                q for q in quotes
+                if str(q.get("request_id")) == selected_req_id
+            ]
+
+            if not req_quotes:
+                st.warning("No quotations found linked to this request.")
+            else:
+                supplier_ids_by_name = name_lookup(suppliers, "name", "id")
+                supplier_map = {}
+
+                for q in req_quotes:
+                    sup_name = q.get("supplier_name") or ""
+                    raw_sup_id = q.get("supplier_id") or supplier_ids_by_name.get(sup_name)
+                    sup_id = str(raw_sup_id) if raw_sup_id else ""
+
+                    display_name = sup_name or f"Supplier {sup_id[:6]}"
+                    net_total = q.get("calculated_net_total") or q.get("total_price") or 0
+                    currency = q.get("currency") or "USD"
+                    review_flag = " ⚠️ [Needs Review]" if q.get("needs_review") else ""
+                    label = f"{display_name} — {currency} {net_total}{review_flag}"
+                    supplier_map[label] = {
+                        "supplier_id": sup_id,
+                        "needs_review": bool(q.get("needs_review")),
+                        "review_reason": q.get("review_reason") or ""
+                    }
+
+                selected_sup_label = st.selectbox(
+                    "Select Supplier Quotation *",
+                    list(supplier_map.keys())
+                )
+                selected_sup = supplier_map[selected_sup_label]
+
+                if selected_sup["needs_review"]:
+                    st.warning(f"Note: This quote is flagged for review ({selected_sup['review_reason']}). A reason is mandatory to approve.")
+
+                col_app1, col_app2 = st.columns(2)
+                approved_by = col_app1.text_input(
+                    "Decision By (Your Name) *",
+                    value="Seleem Salah"
+                )
+                decision_choice = col_app2.radio(
+                    "Decision *",
+                    ["APPROVE", "REJECT"],
+                    horizontal=True
+                )
+
+                reason = st.text_area(
+                    "Decision Reason / Notes (Mandatory for REJECT or flagged quotes)",
+                    placeholder="e.g., Best net price and fastest delivery schedule..."
+                )
+
+                btn_label = "✅ Confirm & Issue Purchase Order" if decision_choice == "APPROVE" else "❌ Reject Purchase Request"
+                if st.button(btn_label, type="primary", use_container_width=True):
+                    if not approved_by.strip():
+                        st.error("Please enter your name in 'Decision By'.")
+                    elif decision_choice == "REJECT" and not reason.strip():
+                        st.error("Reason is required when rejecting a request.")
+                    elif decision_choice == "APPROVE" and selected_sup["needs_review"] and not reason.strip():
+                        st.error("Reason is required to approve a quotation flagged for review.")
+                    else:
+                        payload = {
+                            "request_id": selected_req_id,
+                            "supplier_id": selected_sup["supplier_id"],
+                            "decision": decision_choice,
+                            "approved_by": approved_by.strip(),
+                            "reason": reason.strip()
+                        }
+                        try:
+                            with st.spinner("Sending decision to ProcureFlow workflow..."):
+                                resp = requests.post(
+                                    APPROVE_WEBHOOK_URL,
+                                    json=payload,
+                                    timeout=30
+                                )
+                            if resp.status_code == 200:
+                                res_data = resp.json()
+                                if decision_choice == "APPROVE":
+                                    st.success(f"Approved! Purchase Order **{res_data.get('po_number', '')}** issued successfully.")
+                                else:
+                                    st.success("Purchase request has been rejected.")
+                                st.rerun()
+                            else:
+                                try:
+                                    err_msg = resp.json().get("message", resp.text)
+                                except Exception:
+                                    err_msg = resp.text
+                                st.error(f"Workflow Error (HTTP {resp.status_code}): {err_msg}")
+                        except Exception as e:
+                            st.error(f"Failed to connect to n8n Webhook: {e}")
+
+    st.divider()
+    st.markdown("### Approval History")
+
+    if approvals:
+        request_titles = name_lookup(requests_data, "id", "title")
+        quote_suppliers = {}
+        for q in quotes:
+            for key in ("quote_id", "id"):
+                if q.get(key) is not None:
+                    quote_suppliers[str(q[key])] = q.get("supplier_name")
+
+        approval_rows = [
+            {
+                **a,
+                "request_title": request_titles.get(str(a.get("request_id")), "—"),
+                "supplier_name": quote_suppliers.get(str(a.get("selected_quote_id")), "—"),
+            }
+            for a in sort_recent(approvals, "decided_at")
+        ]
+
+        show_table(
+            approval_rows,
+            [
+                "request_title",
+                "supplier_name",
+                "approver_name",
+                "approver_email",
+                "decision",
+                "decision_reason",
+                "decided_at"
+            ]
+        )
+    else:
+        st.info("No approval records found yet.")
+
+
+# ==========================================================
+# 14. PURCHASE ORDERS PAGE
+# ==========================================================
+
+elif page == "Purchase Orders":
+    st.subheader("Purchase Orders")
+    st.caption("View purchase orders generated after human approval.")
+
+    supplier_names = name_lookup(suppliers, "id", "name")
+    po_rows = [
+        {
+            **po,
+            "supplier_name": supplier_names.get(str(po.get("supplier_id")), "—"),
+        }
+        for po in sort_recent(purchase_orders, "issued_at")
+    ]
+
+    po_columns = [
+        "po_number",
+        "supplier_name",
+        "final_amount",
+        "currency",
+        "issued_at"
+    ]
+
+    po_config = None
+    if any(str(r.get("pdf_path") or "").startswith("http") for r in po_rows):
+        po_columns.insert(4, "pdf_path")
+        po_config = {"pdf_path": st.column_config.LinkColumn("PDF")}
+
+    show_table(po_rows, po_columns, column_config=po_config)
